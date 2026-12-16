@@ -399,8 +399,13 @@ export class MetabaseClient {
 
   async runQuery(query) {
     await this.ensureAuthenticated();
-    const response = await this.client.post('/api/dataset', query);
-    return response.data;
+    try {
+      const response = await this.client.post('/api/dataset', query);
+      return response.data;
+    } catch (error) {
+      // The database message is in the body; axios's own message only has the status (DEV-1212).
+      throw new Error(formatMetabaseApiError(error, 'POST', '/api/dataset'));
+    }
   }
 
   // SQL Operations
@@ -461,7 +466,7 @@ export class MetabaseClient {
       if (error.code === 'ECONNABORTED' || error.message.includes('timeout')) {
         throw new Error(`Query timed out after ${timeoutMs / 1000} seconds`);
       }
-      throw error;
+      throw new Error(formatMetabaseApiError(error, 'POST', '/api/dataset'));
     }
   }
 

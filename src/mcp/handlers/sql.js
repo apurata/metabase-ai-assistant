@@ -11,6 +11,14 @@ import { BaseHandler } from './base.js';
 import { maskRow, isPiiMaskingEnabled } from '../../utils/pii-masker.js';
 import { executeAndHealSQL } from '../../ai/sql-healing-engine.js';
 
+// The text the agent reads shows the same rows as structuredContent; a smaller text cap
+// made 13-row GROUP BYs look cut even with full_results (DEV-1212).
+const MAX_ROWS_SHOWN = 200;
+
+function rowsToShow(rows, fullResults) {
+  return fullResults ? rows : rows.slice(0, MAX_ROWS_SHOWN);
+}
+
 /**
  * Handler for SQL Execution Operations
  */
@@ -102,7 +110,7 @@ export class SqlHandler extends BaseHandler {
         output += headers.join(' | ') + '\n';
         output += headers.map(() => '---').join(' | ') + '\n';
 
-        rows.slice(0, 5).forEach((row) => {
+        rowsToShow(rows, fullResults).forEach((row) => {
           const formattedRow = row.map(cell => {
             if (cell === null) return 'NULL';
 
@@ -127,8 +135,8 @@ export class SqlHandler extends BaseHandler {
         });
         output += '\`\`\`\n';
 
-        if (rows.length > 5) {
-          output += `_+${rows.length - 5} more rows_\n`;
+        if (!fullResults && rows.length > MAX_ROWS_SHOWN) {
+          output += `_+${rows.length - MAX_ROWS_SHOWN} more rows_\n`;
         }
 
         // Large result warning
@@ -174,10 +182,10 @@ export class SqlHandler extends BaseHandler {
         ],
         structuredContent: {
           columns: columns.map(c => ({ name: c.name, base_type: c.base_type || c.type || 'unknown' })),
-          rows: rows.slice(0, fullResults ? rows.length : 200),
+          rows: rowsToShow(rows, fullResults),
           row_count: rows.length,
           execution_time_ms: executionTime,
-          truncated: rows.length > 200 && !fullResults,
+          truncated: rows.length > MAX_ROWS_SHOWN && !fullResults,
         },
       };
 
@@ -202,7 +210,9 @@ export class SqlHandler extends BaseHandler {
       const shortSql = sql.length > 80 ? sql.substring(0, 77) + '...' : sql;
       const output = `❌ SQL Error: ${err.message}\nQuery: ${shortSql}`;
 
+      // isError: without it the MCP client drops the response (no structuredContent) and the database message is lost.
       return {
+        isError: true,
         content: [
           {
             type: 'text',
@@ -306,6 +316,7 @@ export class SqlHandler extends BaseHandler {
 
       if (!job) {
         return {
+          isError: true,
           content: [{ type: 'text', text: `❌ Job not found: ${args.job_id}` }],
         };
       }
@@ -350,7 +361,7 @@ export class SqlHandler extends BaseHandler {
           output += headers.join(' | ') + '\n';
           output += headers.map(() => '---').join(' | ') + '\n';
 
-          rows.slice(0, 5).forEach((row) => {
+          rowsToShow(rows, false).forEach((row) => {
             const formattedRow = row.map(cell => {
               if (cell === null) return 'NULL';
               const str = String(cell);
@@ -360,25 +371,28 @@ export class SqlHandler extends BaseHandler {
           });
           output += '\`\`\`\n';
 
-          if (rows.length > 5) {
-            output += `_+${rows.length - 5} more rows_\n`;
+          if (rows.length > MAX_ROWS_SHOWN) {
+            output += `_+${rows.length - MAX_ROWS_SHOWN} more rows_\n`;
           }
         }
       } else if (job.status === 'failed' || job.status === 'timeout' || job.status === 'cancelled') {
         output += `\n❌ ${job.error || 'Query did not complete'}`;
       }
 
+      const jobDidNotComplete = ['failed', 'timeout', 'cancelled'].includes(job.status);
+
       return {
+        ...(jobDidNotComplete ? { isError: true } : {}),
         content: [{ type: 'text', text: output }],
         structuredContent: {
           job_id: job.id,
           status: job.status,
-          submitted_at: job.submittedAt || null,
+          submitted_at: new Date(job.submitted_at).toISOString(),
           elapsed_seconds: elapsedSeconds,
           ...(job.status === 'complete' && job.result ? {
             result: {
               columns: (job.result.data?.cols || []).map(c => ({ name: c.name })),
-              rows: rows.slice(0, 200),
+              rows: rowsToShow(rows, false),
               row_count: (job.result.data?.rows || []).length,
             }
           } : {}),
@@ -388,6 +402,7 @@ export class SqlHandler extends BaseHandler {
 
     } catch (error) {
       return {
+        isError: true,
         content: [{ type: 'text', text: `❌ Failed to check status: ${error.message}` }],
       };
     }
@@ -787,7 +802,7 @@ export class SqlHandler extends BaseHandler {
         output += headers.join(' | ') + '\n';
         output += headers.map(() => '---').join(' | ') + '\n';
 
-        rows.slice(0, 5).forEach((row) => {
+        rowsToShow(rows, fullResults).forEach((row) => {
           const formattedRow = row.map(cell => {
             if (cell === null) return 'NULL';
             let truncateLimit = fullResults || rows.length <= 2 ? 50000 : 100;
@@ -800,8 +815,8 @@ export class SqlHandler extends BaseHandler {
         });
         output += '\`\`\`\n';
 
-        if (rows.length > 5) {
-          output += `_+${rows.length - 5} more rows_\n`;
+        if (!fullResults && rows.length > MAX_ROWS_SHOWN) {
+          output += `_+${rows.length - MAX_ROWS_SHOWN} more rows_\n`;
         }
       } else {
         output += `ℹ️ Query executed successfully but returned 0 rows.\n`;
@@ -834,10 +849,10 @@ export class SqlHandler extends BaseHandler {
           name: typeof c === 'object' && c ? (c.name || c.display_name || '') : String(c),
           base_type: typeof c === 'object' && c ? (c.base_type || c.type || 'unknown') : 'unknown',
         })),
-        rows: rows.slice(0, fullResults ? rows.length : 200),
+        rows: rowsToShow(rows, fullResults),
         row_count: rows.length,
         execution_time_ms: executionTime,
-        truncated: rows.length > 200 && !fullResults,
+        truncated: rows.length > MAX_ROWS_SHOWN && !fullResults,
         _provenance: result._provenance,
       },
     };
